@@ -237,7 +237,7 @@ const CONFIG = {
   /* true if the proxy has an ACCESS_CODE set. */
   requireCode: true,
   /* Must be listed in the Worker's ALLOWED_MODELS. */
-  proxyModel: "gpt-4.1-mini",
+  proxyModel: "deepseek/deepseek-v4.1-flash",
   /* GitHub repo, used for the "Raise an issue" link. */
   repoUrl: "https://github.com/vashishthdoshi/stakeholder-response-simulator",
   /* GoatCounter site code, the part before .goatcounter.com. Leave empty to turn tracking off. */
@@ -374,7 +374,7 @@ function checkModel(){
   const p=provider(), m=$("model").value.trim().toLowerCase(); let w="";
   if(p.id==="anthropic"&&m&&!m.startsWith("claude"))w="This does not look like a Claude model name, so the Anthropic API will likely reject it.";
   if(p.id==="openai"&&m.startsWith("claude"))w="This looks like a Claude model, but the OpenAI provider is selected.";
-  if((p.id==="openai"||p.id==="proxy")&&/^(gpt-5|o\d)/.test(m))w+=(w?" ":"")+"Reasoning models ignore temperature, so repeat runs will vary less.";
+  if((p.id==="openai"||p.id==="proxy")&&/^(gpt-5|o\d)/.test(m.replace(/^[^/]+\//,"")))w+=(w?" ":"")+"Reasoning models ignore temperature, so repeat runs will vary less.";
   $("modelwarn").textContent=w;
 }
 
@@ -463,7 +463,7 @@ async function callOnce(c,mode,user,temp){
   if(c.pid==="proxy"){
     const r=await fetch(CONFIG.proxyUrl,{method:"POST",headers:{"content-type":"application/json","x-access-code":c.code||""},body:JSON.stringify({mode,model:c.model,user,temperature:temp})});
     if(!r.ok)throw httpError(r.status,"Proxy error "+await readErr(r));
-    const j=await r.json(); return {data:parseJSON(j.text||""),via:"site proxy (owner's OpenAI key)",model:j.model||c.model};
+    const j=await r.json(); return {data:parseJSON(j.text||""),via:"site proxy (owner's OpenRouter key)",model:j.model||c.model};
   }
   if(c.pid==="openai"){
     const r=await fetch("https://api.openai.com/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.key},body:JSON.stringify(openAIBody(c.model,system,user,temp))});
