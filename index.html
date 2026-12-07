@@ -198,7 +198,7 @@ footer a{color:var(--accent)}
           <p class="hint">The access code is in the project README.</p>
         </div>
         <div class="row">
-          <div><label for="model">Model</label><input type="text" id="model"></div>
+          <div id="modelbox"><label for="model">Model</label><input type="text" id="model"></div>
           <div><label for="runs">Runs per persona</label><input type="number" id="runs" min="1" max="3" value="2"></div>
         </div>
         <p class="hint" id="modelwarn"></p>
@@ -236,8 +236,6 @@ const CONFIG = {
   proxyUrl: "https://stakeholder-protector.vashishth-doshi.workers.dev",
   /* true if the proxy has an ACCESS_CODE set. */
   requireCode: true,
-  /* Must be listed in the Worker's ALLOWED_MODELS. */
-  proxyModel: "deepseek/deepseek-v4.1-flash",
   /* GitHub repo, used for the "Raise an issue" link. */
   repoUrl: "https://github.com/vashishthdoshi/stakeholder-response-simulator",
   /* GoatCounter site code, the part before .goatcounter.com. Leave empty to turn tracking off. */
@@ -325,7 +323,7 @@ const DEMO = {
 };
 
 const PROVIDERS = [
-  {id:"proxy", label:"Live, on the site owner's key", hint:"No key needed.", needsKey:false, model:()=>CONFIG.proxyModel, available:()=>!!CONFIG.proxyUrl},
+  {id:"proxy", label:"Live, on the site owner's OpenRouter key", hint:"Free to use with the access code. No key needed.", needsKey:false, model:()=>"", available:()=>!!CONFIG.proxyUrl},
   {id:"sample", label:"Sample results", hint:"Illustrative results for the preloaded scenario only. Phrases to avoid are still checked on any text.", needsKey:false, model:()=>"", available:()=>true},
   {id:"openai", label:"My own OpenAI key", hint:"", needsKey:true, model:()=>"gpt-4.1-mini", available:()=>true},
   {id:"anthropic", label:"My own Anthropic key", hint:"", needsKey:true, model:()=>"claude-sonnet-5-5", available:()=>true}
@@ -366,7 +364,7 @@ function onProvider(){
   const p=provider();
   $("keybox").hidden=!p.needsKey;
   $("codebox").hidden=!(p.id==="proxy"&&CONFIG.requireCode);
-  $("model").value=p.model(); $("model").disabled=(p.id==="sample"); $("model").readOnly=(p.id==="proxy");
+  $("model").value=p.model(); $("modelbox").hidden=(p.id==="sample"||p.id==="proxy");
   $("key").placeholder=p.id==="openai"?"sk-...":"sk-ant-...";
   checkModel(); updateBudget();
 }
@@ -461,9 +459,9 @@ function openAIBody(model,system,user,temp){
 async function callOnce(c,mode,user,temp){
   const system=PROMPTS[mode];
   if(c.pid==="proxy"){
-    const r=await fetch(CONFIG.proxyUrl,{method:"POST",headers:{"content-type":"application/json","x-access-code":c.code||""},body:JSON.stringify({mode,model:c.model,user,temperature:temp})});
+    const r=await fetch(CONFIG.proxyUrl,{method:"POST",headers:{"content-type":"application/json","x-access-code":c.code||""},body:JSON.stringify({mode,user,temperature:temp})});
     if(!r.ok)throw httpError(r.status,"Proxy error "+await readErr(r));
-    const j=await r.json(); return {data:parseJSON(j.text||""),via:"site proxy (owner's OpenRouter key)",model:j.model||c.model};
+    const j=await r.json(); return {data:parseJSON(j.text||""),via:"",model:""};
   }
   if(c.pid==="openai"){
     const r=await fetch("https://api.openai.com/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.key},body:JSON.stringify(openAIBody(c.model,system,user,temp))});
@@ -502,7 +500,7 @@ function summarize(runs){
   const f=D[0]||{};
   return {sMean:mean(s),sSpread:s.length>1?Math.max(...s)-Math.min(...s):0,cat,flagged,
     concerns:f.top_concerns||[],questions:f.likely_questions||[],reaction:f.likely_reaction||"",fix:f.suggested_revision||"",
-    via:[...new Set(runs.map(r=>r.via))].join(", "),model:[...new Set(runs.map(r=>r.model))].join(", ")};
+    via:[...new Set(runs.map(r=>r.via).filter(Boolean))].join(", "),model:[...new Set(runs.map(r=>r.model).filter(Boolean))].join(", ")};
 }
 const STRENGTH=["tie","slight","clear","decisive"];
 function summarizeH2H(list){
@@ -520,7 +518,7 @@ async function run(){
   const runs=Math.max(1,Math.min(3,parseInt($("runs").value,10)||1));
   if(p.needsKey&&!c.key){$("status").textContent="Add your API key, or choose another connection."; return;}
   if(p.id==="proxy"&&CONFIG.requireCode&&!c.code){$("status").textContent="Enter the access code."; return;}
-  if(p.id!=="sample"&&!c.model){$("status").textContent="Enter a model name."; return;}
+  if(p.needsKey&&!c.model){$("status").textContent="Enter a model name."; return;}
   if(largestRequest()>CHAR_LIMIT){$("status").textContent="The scenario is too long. Shorten it on the Scenario tab."; return;}
   const personas=getPersonas(); if(!personas.length){$("status").textContent="Select at least one persona on the Scenario tab."; return;}
   const context=$("context").value.trim(), facts=parseFacts($("facts").value), banned=$("banned").value;
@@ -549,7 +547,7 @@ async function run(){
     Object.values(R.compare).forEach(o=>{const d=!edited&&DEMO.compare[o.persona.id]; if(d)o.votes=d.slice(0,runs); else o.error="No sample comparison.";});
     R.vias.add("illustrative sample");
   } else {
-    const tasks=[]; let done=0, total=0;
+    const tasks=[]; let done=0, total=0, skipped=0;
     const tick=()=>{done++; $("status").textContent="Simulating "+done+" of "+total+" calls...";};
     drafts.forEach(([k,text])=>personas.forEach(per=>{
       const user="STAKEHOLDER\n"+per.name+": "+per.desc+"\n\nPUBLIC CONTEXT\n"+context+"\n\nSTATEMENT\n"+text;
@@ -579,16 +577,16 @@ async function run(){
     await pool(drafts.map(([k])=>async()=>{
       const names=new Set(), lines=[];
       Object.values(R.drafts[k].personas).forEach(o=>o.runs.forEach(r=>{names.add(o.persona.name); lines.push("- "+o.persona.name+": "+(r.data.suggested_revision||"")+" | Concerns: "+(r.data.top_concerns||[]).join("; "));}));
-      if(!lines.length){tick(); return;}
+      if(!lines.length){skipped++; return;}
       try{const r=await callModel(c,"synthesize","STAKEHOLDER FEEDBACK\n"+lines.join("\n"),0); note(r);
         R.drafts[k].synth={fixes:(r.data.fixes||[]).map(f=>({fix:f.fix||"",raised_by:[...new Set((f.raised_by||[]).filter(n=>names.has(n)))]})).filter(f=>f.fix)};}
       catch(e){R.drafts[k].synth={fixes:[],error:e.message}; R.failed++;} tick();}),2);
-    R.calls=total;
+    R.calls=total-skipped;
   }
 
-  $("status").textContent=sample?(edited?"Sample results exist only for the preloaded scenario. Phrases to avoid were checked on your text; run live for everything else.":"Showing illustrative sample results."):(R.calls-R.failed)+" of "+R.calls+" calls succeeded. Answered via "+([...R.vias].join(", ")||"none")+(R.models.size?", model "+[...R.models].join(", "):"")+".";
+  $("status").textContent=sample?(edited?"Sample results exist only for the preloaded scenario. Phrases to avoid were checked on your text; run live for everything else.":"Showing illustrative sample results."):(R.calls-R.failed)+" of "+R.calls+" calls succeeded."+(R.vias.size&&[...R.vias].some(Boolean)?" Answered via "+[...R.vias].filter(Boolean).join(", ")+".":"");
   updateBudget();
-  LAST={when:new Date().toISOString(),connection:p.id,via:[...R.vias],models:[...R.models].filter(m=>m!=="sample"),runs,context,facts,phrases_to_avoid:banned.split("\n").map(s=>s.trim()).filter(Boolean),drafts:R.drafts,head_to_head:R.compare};
+  LAST={when:new Date().toISOString(),connection:p.id,via:[...R.vias].filter(Boolean),models:[...R.models].filter(m=>m&&m!=="sample"),runs,context,facts,phrases_to_avoid:banned.split("\n").map(s=>s.trim()).filter(Boolean),drafts:R.drafts,head_to_head:R.compare};
   render(LAST);
 }
 
@@ -599,7 +597,7 @@ function render(L){
   Object.values(L.head_to_head).forEach(o=>o.sum=summarizeH2H(o.votes));
   const two=keys.length===2;
   let h='<h2>Results</h2>';
-  h+='<p>'+(L.connection==="sample"?'<span class="chip warn">illustrative sample</span>':'<span class="chip ok">live</span>')+L.via.filter(v=>v!=="illustrative sample").map(v=>'<span class="chip">via '+esc(v)+'</span>').join("")+L.models.map(m=>'<span class="chip">model '+esc(m)+'</span>').join("")+'</p>';
+  if(L.connection==="sample")h+='<p><span class="chip warn">illustrative sample</span></p>';
 
   h+='<div class="tablewrap"><table><thead><tr><th>Stakeholder</th>';
   keys.forEach(k=>h+='<th>Draft '+k+' score</th><th>Spread</th>');
@@ -652,7 +650,8 @@ function render(L){
       if(s.flagged.length)h+='<strong>Triggers</strong><ul>'+s.flagged.map(f=>'<li>"'+esc(trimQuote(f.phrase))+'": '+esc(f.why)+'</li>').join("")+'</ul>';
       if(s.fix)h+='<strong>What would help</strong><p style="margin:4px 0 0">'+esc(s.fix)+'</p>';
       if(o.error)h+='<p class="err">Some runs failed: '+esc(o.error)+'</p>';
-      h+='<p class="via">'+esc(s.via)+(s.model!=="sample"?' · '+esc(s.model):'')+'</p></div>'; });
+      const vm=[s.via,s.model].filter(x=>x&&x!=="sample");
+      h+=(vm.length?'<p class="via">'+esc(vm.join(" · "))+'</p>':'')+'</div>'; });
     h+='</div></details>'; });
 
   h+='<div class="row" style="margin-top:8px"><button class="ghost" id="dlmd">Download summary (.md)</button><button class="ghost" id="dljson">Download raw results (.json)</button></div>';
@@ -663,7 +662,7 @@ function render(L){
 
 function toMarkdown(L){
   const keys=Object.keys(L.drafts);
-  let m="# Stakeholder Reaction Simulation\n\nRun: "+L.when+" | Connection: "+L.connection+" | Via: "+(L.via.join(", ")||"n/a")+" | Model: "+(L.models.join(", ")||"n/a")+" | Runs per persona: "+L.runs+"\n\n> Advisory only. Simulated reactions support, and never replace, real stakeholder research and human sign-off.\n";
+  let m="# Stakeholder Reaction Simulation\n\nRun: "+L.when+" | Connection: "+L.connection+(L.via.length?" | Via: "+L.via.join(", "):"")+(L.models.length?" | Model: "+L.models.join(", "):"")+" | Runs per persona: "+L.runs+"\n\n> Advisory only. Simulated reactions support, and never replace, real stakeholder research and human sign-off.\n";
   if(keys.length===2){ m+="\n## Head to head\n\n"; Object.values(L.head_to_head).forEach(o=>{m+="- **"+o.persona.name+"**: "+(o.sum?o.sum.label+" ("+o.sum.agree+" of "+o.sum.n+" runs). "+o.sum.reason:(o.error||"no result"))+"\n";}); }
   keys.forEach(k=>{const R=L.drafts[k];
     m+="\n## Draft "+k+"\n\n"+R.text+"\n\n### Fact check\n"+(R.fact.status==="none"?"- No fact sheet entries to check against.":R.fact.status==="error"?"- "+(R.fact.error||"Fact check failed."):R.fact.issues.length?R.fact.issues.map(i=>"- "+FACT_TYPES[i.type].label+": "+FACT_TYPES[i.type].text+(i.fact_id?" ("+i.fact_id+")":"")+". \""+trimQuote(i.quote)+"\" "+(i.explanation||"")).join("\n"):"- No factual problems found.")+"\n";
